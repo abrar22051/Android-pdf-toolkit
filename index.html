@@ -1,0 +1,95 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>PDF Modulator</title><meta name="theme-color" content="#3B82F6">
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--tx:#14202b;--mut:#5a6b7a;--ac:#3B82F6;--bd:#d6dde4;--bad:#c62828;--ok:#2e7d32;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1419;--card:#18212a;--tx:#e8eef3;--mut:#9fb0be;--bd:#2b3946;--bad:#ff7b7b;--ok:#5fd068;color-scheme:dark}}
+*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--tx);font:17px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 40px}
+header{max-width:1000px;margin:0 auto;padding:14px 16px 4px}h1{font-size:24px;margin:0 0 10px}h2{font-size:19px;margin:0 0 8px}h3{font-size:16px;margin:16px 0 8px}
+main{max-width:1000px;margin:0 auto;padding:8px 16px}
+button,input,select{font:inherit;color:inherit}button{min-height:48px;min-width:48px;border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:0 16px;cursor:pointer}button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+button.pri{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}button.big{width:100%;min-height:56px;font-size:18px;margin-top:12px}.dng{color:var(--bad);border-color:var(--bad)}
+input{width:100%;min-height:46px;border:1px solid var(--bd);background:var(--bg);border-radius:10px;padding:0 12px;margin-top:4px}label{display:block;color:var(--mut);font-size:14px;margin-top:12px}
+.tabs{display:flex;gap:8px}.tabs button{flex:1;font-weight:600}.tabs button[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:#fff}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:16px;margin:12px 0}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:0 16px}
+.row{display:flex;gap:8px;align-items:center}.grow{flex:1;min-width:0}.mut,.sm{color:var(--mut)}.sm{font-size:14px;overflow-wrap:anywhere}b{overflow-wrap:anywhere}
+.item{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--bd)}.item.bad b,.item.bad .sm{color:var(--bad)}.num{width:30px;height:30px;border-radius:15px;background:var(--bd);display:grid;place-items:center;font-size:14px;flex:none}
+.item input{margin-top:6px}.modes{display:flex;flex-wrap:wrap;gap:8px}.modes button[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:#fff}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.err{color:var(--bad)}.pl{padding:3px 0;font-size:15px}.pl em{font-style:normal;color:var(--mut)}
+#busy{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:9}#busy .box{background:var(--card);border-radius:16px;padding:22px;width:min(90vw,420px);text-align:center}.bar{height:10px;background:var(--bd);border-radius:5px;overflow:hidden;margin-top:12px}.bar i{display:block;height:100%;background:var(--ac);width:0}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));margin:auto;max-width:520px;background:var(--tx);color:var(--bg);padding:14px;border-radius:12px;display:none;z-index:10}
+footer{max-width:1000px;margin:0 auto;padding:8px 16px;color:var(--mut);font-size:13px}
+</style></head><body>
+<header><h1>PDF Modulator</h1><div class="tabs" role="tablist"><button data-a="tab" data-i="merge">Merge PDFs</button><button data-a="tab" data-i="split">Split PDF</button></div></header>
+<main id="main"></main><footer>PDF Modulator v1.0 · Your files never leave this device.</footer>
+<div id="busy" role="alert"><div class="box"><div id="bmsg">Working…</div><div class="bar"><i id="bbar"></i></div></div></div><div id="toast" role="status" aria-live="polite"></div><input type="file" id="fin" accept="application/pdf,.pdf" hidden>
+<script src="pdf-lib.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),CAP=window.Capacitor,NAT=!!(CAP&&CAP.isNativePlatform&&CAP.isNativePlatform());
+const FS=NAT?CAP.Plugins.Filesystem:null,SH=NAT?CAP.Plugins.Share:null,PS=NAT?CAP.Plugins.PdfSaver:null;
+const OPT={ignoreEncryption:true,updateMetadata:false,throwOnInvalidObject:false};
+let tab='merge',M=[],SP=null,mode='ranges',par={ranges:'',every:'2',parts:'2',extract:'',remove:''},base='',outName='merged.pdf',res=null,uidn=0;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sz=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':(n/1048576).toFixed(1)+' MB';
+const tick=()=>new Promise(r=>setTimeout(r,0));
+function toast(m){const e=$('#toast');e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',5000)}
+const busyOn=m=>{$('#busy').style.display='grid';busyPct(0,m)};const busyOff=()=>{$('#busy').style.display='none'};
+function busyPct(p,m){if(m)$('#bmsg').textContent=m;$('#bbar').style.width=Math.round(p*100)+'%'}
+const safe=n=>String(n||'file').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').trim().slice(0,80)||'file';
+const pdfName=n=>{n=safe(n).replace(/\.pdf$/i,'');return n+'.pdf'};
+/* ---------- page-selection parser ---------- */
+function parseSpec(spec,n){spec=String(spec||'').trim().toLowerCase().replace(/\s*-\s*/g,'-');const out=[];
+ if(!spec||spec=='all'){for(let i=0;i<n;i++)out.push(i);return out}
+ if(spec=='odd'||spec=='even'){for(let i=0;i<n;i++)if((i+1)%2==(spec=='odd'?1:0))out.push(i);return out}
+ for(const t of spec.split(/[,;\s]+/).filter(Boolean)){const m=/^(\d+)?(-)?(\d+)?$/.exec(t);if(!m||(!m[1]&&!m[3]))throw Error('Cannot read "'+t+'". Use numbers and ranges like 1-3, 5, 8-');
+  const a=m[1]?+m[1]:1,b=m[2]?(m[3]?+m[3]:n):a;if(a<1||b<1||a>n||b>n)throw Error('Page '+(a>n||a<1?a:b)+' is outside this PDF (1–'+n+')');if(a>b)throw Error('"'+t+'" starts after it ends');for(let i=a;i<=b;i++)out.push(i-1)}
+ return out}
+const label=idx=>{if(idx.length==1)return 'p'+(idx[0]+1);let seq=idx.every((v,i)=>i==0||v==idx[i-1]+1);return seq?'p'+(idx[0]+1)+'-'+(idx[idx.length-1]+1):'selected'};
+function makePlan(){const n=SP.pages,b=safe(base||SP.name.replace(/\.pdf$/i,''));let files=[];const pad=String(n).length,P=i=>String(i).padStart(pad,'0');
+ if(mode=='ranges'){const toks=par.ranges.split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);if(!toks.length)throw Error('Type the page ranges, e.g. 1-3, 4-6, 7-');toks.forEach(t=>{const idx=parseSpec(t,n);files.push({idx,name:b+'_'+label(idx)})})}
+ else if(mode=='every'){const k=Math.floor(+par.every);if(!(k>=1))throw Error('Enter how many pages per file');for(let s=0;s<n;s+=k){const idx=[];for(let i=s;i<Math.min(n,s+k);i++)idx.push(i);files.push({idx,name:b+'_'+label(idx)})}}
+ else if(mode=='parts'){const k=Math.floor(+par.parts);if(!(k>=1)||k>n)throw Error('Parts must be between 1 and '+n);const q=Math.floor(n/k),r=n%k;let s=0;for(let j=0;j<k;j++){const len=q+(j<r?1:0),idx=[];for(let i=s;i<s+len;i++)idx.push(i);s+=len;files.push({idx,name:b+'_part'+(j+1)+'of'+k})}}
+ else if(mode=='each'){for(let i=0;i<n;i++)files.push({idx:[i],name:b+'_p'+P(i+1)})}
+ else if(mode=='extract'){if(!par.extract.trim())throw Error('Type the pages to extract, e.g. 1, 3, 5-8');const idx=parseSpec(par.extract,n);files.push({idx,name:b+'_extract'})}
+ else{if(!par.remove.trim())throw Error('Type the pages to remove, e.g. 2, 5-6');const rm=new Set(parseSpec(par.remove,n)),idx=[];for(let i=0;i<n;i++)if(!rm.has(i))idx.push(i);if(!idx.length)throw Error('That would remove every page');files.push({idx,name:b+'_trimmed'})}
+ const seen={};files.forEach(f=>{let nm=f.name,c=1;while(seen[nm.toLowerCase()])nm=f.name+'_'+(++c);seen[nm.toLowerCase()]=1;f.name=nm+'.pdf'});return files}
+/* ---------- reading, writing ---------- */
+const readBytes=async f=>new Uint8Array(await f.arrayBuffer()),PL=()=>{if(!window.PDFLib)throw Error('PDF engine missing');return window.PDFLib};
+async function inspect(file){try{const d=await PL().PDFDocument.load(await readBytes(file),OPT);if(d.isEncrypted)return{err:'Protected PDF – remove its password first (not supported).'};return{pages:d.getPageCount()}}catch(e){return{err:'Cannot read this file: '+(e.message||e)}}}
+function b64(u8){let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s)}
+async function clearCache(){if(NAT)try{await FS.rmdir({path:'pdfmod',directory:'CACHE',recursive:true})}catch(e){}}
+async function store(u8,name,pages){const rec={name,size:u8.length,pages};if(NAT){const path='pdfmod/'+name,CH=3*700000;for(let o=0;o<u8.length;o+=CH){const d=b64(u8.subarray(o,o+CH));if(o==0)await FS.writeFile({path,data:d,directory:'CACHE',recursive:true});else await FS.appendFile({path,data:d,directory:'CACHE'})}const u=await FS.getUri({path,directory:'CACHE'});rec.uri=u.uri;rec.path=decodeURIComponent(u.uri.replace(/^file:\/\//,''))}else rec.bytes=u8;return rec}
+function download(rec){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([rec.bytes],{type:'application/pdf'}));a.download=rec.name;document.body.appendChild(a);a.click();a.remove()}
+/* ---------- actions ---------- */
+async function addFiles(list){const fl=[...list];busyOn('Reading files…');try{for(let k=0;k<fl.length;k++){busyPct(k/fl.length,'Reading '+fl[k].name+'…');await tick();const info=await inspect(fl[k]);if(tab=='merge')M.push({id:++uidn,file:fl[k],name:fl[k].name,size:fl[k].size,spec:'',...info});else{SP={file:fl[k],name:fl[k].name,size:fl[k].size,...info};res=null;base=''}}}finally{busyOff();render()}}
+async function doMerge(){const bad=M.filter(x=>x.err);if(bad.length)return toast('Remove the red file(s) first: '+bad.map(x=>x.name).join(', '));if(!M.length)return;let plan;try{plan=M.map(x=>({x,idx:parseSpec(x.spec,x.pages)}))}catch(e){return toast(e.message)}
+ busyOn('Merging…');try{await clearCache();const PD=PL().PDFDocument,out=await PD.create();let tot=0;for(let k=0;k<plan.length;k++){busyPct(k/plan.length,'Adding '+plan[k].x.name+' ('+(k+1)+' of '+plan.length+')…');await tick();const src=await PD.load(await readBytes(plan[k].x.file),OPT),pgs=await out.copyPages(src,plan[k].idx);pgs.forEach(p=>out.addPage(p));tot+=pgs.length}
+  busyPct(.95,'Saving…');await tick();out.setProducer('PDF Modulator');const nm=pdfName(outName);res={files:[await store(await out.save(),nm,tot)]}}catch(e){toast('Merge failed: '+(e.message||e))}finally{busyOff();render()}}
+async function doSplit(){if(!SP||SP.err)return;let plan;try{plan=makePlan()}catch(e){return toast(e.message)}if(plan.length>300&&!confirm('This creates '+plan.length+' files. Continue?'))return;
+ busyOn('Opening PDF…');try{await clearCache();const PD=PL().PDFDocument,src=await PD.load(await readBytes(SP.file),OPT),files=[];for(let k=0;k<plan.length;k++){busyPct(k/plan.length,'Creating file '+(k+1)+' of '+plan.length+'…');await tick();const out=await PD.create(),pgs=await out.copyPages(src,plan[k].idx);pgs.forEach(p=>out.addPage(p));out.setProducer('PDF Modulator');files.push(await store(await out.save(),plan[k].name,plan[k].idx.length))}res={files}}catch(e){toast('Split failed: '+(e.message||e))}finally{busyOff();render()}}
+const quiet=e=>{if(!/cancel/i.test(String(e&&e.message||e)))toast('Could not save: '+(e.message||e))};
+async function save1(i){const r=res.files[i];if(!NAT)return download(r);try{await PS.save({src:r.path,name:r.name});toast('Saved ✓')}catch(e){quiet(e)}}
+async function saveAll(){if(!NAT){res.files.forEach(download);return}try{const f=await PS.pickFolder();busyOn('Saving…');for(let k=0;k<res.files.length;k++){busyPct(k/res.files.length,'Saving '+(k+1)+' of '+res.files.length+'…');await PS.saveToFolder({tree:f.tree,src:res.files[k].path,name:res.files[k].name})}busyOff();toast('Saved '+res.files.length+' file(s) ✓')}catch(e){busyOff();quiet(e)}}
+async function shareAll(){if(!NAT){res.files.forEach(download);return}try{await SH.share({title:'PDF',files:res.files.map(r=>r.uri)})}catch(e){quiet(e)}}
+/* ---------- views ---------- */
+const MODES=[['ranges','By page ranges'],['every','Every N pages'],['parts','Equal parts'],['each','Each page'],['extract','Extract pages'],['remove','Remove pages']];
+function resCard(){if(!res)return'';const one=res.files.length==1;return `<section class="card"><h2>✅ Ready — ${res.files.length} file${one?'':'s'}</h2>${res.files.map((r,i)=>`<div class="item"><div class="grow"><b>${esc(r.name)}</b><div class="sm">${r.pages} pages · ${sz(r.size)}</div></div><button data-a="save1" data-i="${i}">Save as…</button></div>`).join('')}<div class="ctl">${one?'':'<button class="pri" data-a="saveall">Save all to a folder…</button>'}<button ${one?'class="pri"':''} data-a="share">Share${one?'':' all'}</button></div></section>`}
+function vMerge(){const ok=M.length&&!M.some(x=>x.err);return `<section class="card"><div class="row"><h2 class="grow">Files to merge</h2><button class="pri" data-a="add">＋ Add PDFs</button></div>${M.length?M.map((x,i)=>`<div class="item${x.err?' bad':''}"><span class="num">${i+1}</span><div class="grow"><b>${esc(x.name)}</b><div class="sm">${x.err?esc(x.err):x.pages+' pages · '+sz(x.size)}</div>${x.err?'':`<input data-sp="${x.id}" placeholder="Pages to include: all   (e.g. 1-3, 7, 10-)" value="${esc(x.spec)}" aria-label="Pages to include from ${esc(x.name)}">`}</div><button data-a="up" data-i="${i}" aria-label="Move up">▲</button><button data-a="dn" data-i="${i}" aria-label="Move down">▼</button><button class="dng" data-a="rm" data-i="${i}" aria-label="Remove">✕</button></div>`).join(''):'<p class="mut">Add the PDF files in any order. Use ▲▼ to arrange them, and optionally type which pages to take from each file.</p>'}</section>
+<section class="card"><label>Output file name<input data-in="outName" value="${esc(outName)}"></label><button class="pri big" data-a="merge" ${ok?'':'disabled'}>Merge ${M.length||''} file${M.length==1?'':'s'}</button>${M.length?'<div class="ctl"><button data-a="clearm">Clear list</button></div>':''}</section>${resCard()}`}
+function modeInput(){const L=(k,t,ph)=>`<label>${t}<input data-pm="${k}" placeholder="${ph}" value="${esc(par[k])}"></label>`;
+ return {ranges:L('ranges','Page ranges – every comma makes one file','1-3, 4-6, 7-'),every:L('every','Pages in each file','2'),parts:L('parts','Number of equal parts','2'),each:'<p class="mut">Every page becomes its own PDF file.</p>',extract:L('extract','Pages to keep in one new file (order is kept)','1, 3, 5-8   or   odd / even'),remove:L('remove','Pages to delete (the rest are saved as one file)','2, 5-6')}[mode]}
+function planHtml(){if(!SP||SP.err)return'<p class="mut">Choose a PDF first.</p>';try{const p=makePlan();const n=p.length;return `<div class="pl"><b>${n} file${n==1?'':'s'}</b> will be created</div>`+p.slice(0,8).map(f=>`<div class="pl">${esc(f.name)} <em>· ${f.idx.length} page${f.idx.length==1?'':'s'}</em></div>`).join('')+(n>8?`<div class="pl"><em>… and ${n-8} more</em></div>`:'')}catch(e){return `<div class="pl err">${esc(e.message)}</div>`}}
+function canSplit(){if(!SP||SP.err)return false;try{makePlan();return true}catch(e){return false}}
+function vSplit(){return `<div class="cols"><section class="card"><div class="row"><h2 class="grow">PDF to split</h2><button class="pri" data-a="pick">${SP?'Change PDF':'Choose PDF'}</button></div>${SP?`<div class="item${SP.err?' bad':''}"><div class="grow"><b>${esc(SP.name)}</b><div class="sm">${SP.err?esc(SP.err):SP.pages+' pages · '+sz(SP.size)}</div></div></div>`:'<p class="mut">Choose the PDF you want to split.</p>'}
+<h3>How to split</h3><div class="modes">${MODES.map(([k,l])=>`<button data-a="mode" data-i="${k}" aria-pressed="${mode==k}">${l}</button>`).join('')}</div>${modeInput()}<label>Output name<input data-in="base" placeholder="${esc(SP?SP.name.replace(/\.pdf$/i,''):'name')}" value="${esc(base)}"></label></section>
+<section class="card"><h3 style="margin-top:0">Result preview</h3><div id="plan">${planHtml()}</div><button class="pri big" data-a="split" ${canSplit()?'':'disabled'}>Split PDF</button></section></div>${resCard()}`}
+function render(){document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.i==tab));$('#main').innerHTML=tab=='merge'?vMerge():vSplit()}
+function refreshPlan(){const p=$('#plan');if(p)p.innerHTML=planHtml();const b=document.querySelector('[data-a="split"]');if(b)b.disabled=!canSplit()}
+const A={tab:b=>{tab=b.dataset.i;res=null;render()},add:()=>{$('#fin').multiple=true;$('#fin').click()},pick:()=>{$('#fin').multiple=false;$('#fin').click()},
+ up:b=>{const i=+b.dataset.i;if(i>0){[M[i-1],M[i]]=[M[i],M[i-1]];render()}},dn:b=>{const i=+b.dataset.i;if(i<M.length-1){[M[i+1],M[i]]=[M[i],M[i+1]];render()}},rm:b=>{M.splice(+b.dataset.i,1);render()},clearm:()=>{M=[];res=null;render()},
+ merge:doMerge,split:doSplit,mode:b=>{mode=b.dataset.i;render()},save1:b=>save1(+b.dataset.i),saveall:saveAll,share:shareAll};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled&&A[b.dataset.a])A[b.dataset.a](b)});
+document.addEventListener('input',e=>{const x=e.target,d=x.dataset||{};if(d.sp){const it=M.find(m=>m.id==d.sp);if(it)it.spec=x.value}else if(d.in=='outName')outName=x.value;else if(d.in=='base'){base=x.value;refreshPlan()}else if(d.pm){par[d.pm]=x.value;refreshPlan()}});
+$('#fin').addEventListener('change',e=>{const f=e.target.files;if(f&&f.length)addFiles(f);e.target.value=''});
+document.addEventListener('dragover',e=>e.preventDefault());document.addEventListener('drop',e=>{e.preventDefault();const f=[...(e.dataTransfer&&e.dataTransfer.files||[])].filter(x=>/pdf$/i.test(x.name));if(f.length)addFiles(tab=='merge'?f:[f[0]])});
+render();
+</script></body></html>
